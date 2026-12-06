@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Playlist Blackout
 // @namespace    http://tampermonkey.net/
-// @version      1.22
+// @version      1.23
 // @description  Blacks out thumbnails of videos from a specific playlist everywhere on YouTube and hides spoiler information.
 // @author       Antigravity
 // @match        https://www.youtube.com/*
@@ -578,6 +578,19 @@ ${imageSelectors} {
                     console.log(`[Blackout] Updated watch page title: "${newTitle}"`);
                 }
             }
+
+            // In-player title overlays (classic title bar + fullscreen
+            // overlay). No processed flag: YouTube re-renders these, and
+            // getRewrittenTitle returns null once the score is gone.
+            document.querySelectorAll(
+                '.ytp-title-text a.ytp-title-link, .ytPlayerOverlayVideoDetailsRendererTitle span'
+            ).forEach(el => {
+                const newTitle = getRewrittenTitle(el.textContent.trim());
+                if (newTitle) {
+                    el.textContent = newTitle;
+                    console.log(`[Blackout] Rewrote player overlay title: "${newTitle}"`);
+                }
+            });
 
             handleTabTitle();
         }
