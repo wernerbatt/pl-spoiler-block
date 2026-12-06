@@ -1,0 +1,11 @@
+{
+  "name": "pl-spoiler-block",
+  "private": true,
+  "description": "Tests for the YouTube Playlist Blackout userscript",
+  "scripts": {
+    "test": "node --check pl-spoiler-block.user.js && node --test \"test/*.test.js\""
+  },
+  "devDependencies": {
+    "jsdom": "^31.0.1"
+  }
+}

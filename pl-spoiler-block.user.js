@@ -705,6 +705,12 @@ ${imageSelectors} {
         });
     }
 
+    // Test hook: the test harness sets this flag before loading the script
+    // to reach the pure helpers. Never set on YouTube.
+    if (window.__PL_SPOILER_TEST__) {
+        window.__PL_SPOILER_TEST__ = { getRewrittenTitle, isPLHighlight };
+    }
+
     // Also try attaching on initial load (direct watch page visits)
     attachVideoEndedListener();
     // Retry after a short delay in case the video element isn't ready yet
