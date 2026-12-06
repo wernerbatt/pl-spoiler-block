@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Playlist Blackout
 // @namespace    http://tampermonkey.net/
-// @version      1.25
+// @version      1.26
 // @description  Blacks out thumbnails of videos from a specific playlist everywhere on YouTube and hides spoiler information.
 // @author       Antigravity
 // @match        https://www.youtube.com/*
@@ -208,11 +208,58 @@ ${imageSelectors} {
     }
 
     // ---------------------------------------------------------------------
+    // Helpers: black out an image, despoil a title
+    // ---------------------------------------------------------------------
+    function blackout(el) {
+        if (!el) return;
+        el.style.filter = 'brightness(0)';
+        el.style.backgroundColor = 'black';
+    }
+
+    // Replace a scored title in el's text (or in one of its attributes) with
+    // "Team A vs Team B". Safe to repeat: a rewritten title has no score, so
+    // getRewrittenTitle returns null and nothing changes. That matters
+    // because YouTube re-renders many of these elements.
+    function despoil(el, attr) {
+        if (!el) return null;
+        const current = attr ? el.getAttribute(attr) : el.textContent.trim();
+        if (!current) return null;
+        const newTitle = getRewrittenTitle(current);
+        if (!newTitle) return null;
+        if (attr) el.setAttribute(attr, newTitle);
+        else el.textContent = newTitle;
+        return newTitle;
+    }
+
+    // Is the video playing on this watch page one we hide spoilers for?
+    // A video caught only by its title is remembered by ID: once its H1 is
+    // rewritten the title no longer looks like a PL highlight.
+    let titleBlockedVideoId = null;
+    function isBlockedWatchPage() {
+        const videoIdMatch = window.location.href.match(/[?&]v=([^&]+)/);
+        if (!videoIdMatch) return false;
+        const videoId = videoIdMatch[1];
+        if (blockedVideoIds.has(videoId) || videoId === titleBlockedVideoId) return true;
+
+        const watchMetadata = document.querySelector('ytd-watch-metadata');
+        if (watchMetadata && isBlockedChannel(watchMetadata)) return true;
+
+        const watchTitleEl = document.querySelector('ytd-watch-metadata #title h1');
+        if (watchTitleEl && isPLHighlight(watchTitleEl.textContent.trim())) {
+            titleBlockedVideoId = videoId;
+            return true;
+        }
+        return false;
+    }
+
+    // ---------------------------------------------------------------------
     // Apply blackout styling and title rewriting to thumbnails.
     // ---------------------------------------------------------------------
     function processThumbnails() {
         // Only skip if we have no channel info AND no video IDs
         if (blockedVideoIds.size === 0 && !blockedChannelId && !blockedChannelHandle) return;
+
+        const onBlockedWatchPage = isBlockedWatchPage();
 
         // -------------------------------------------------------------
         // 1️⃣  Standard Video Links (Home, Search, Playlist)
@@ -226,13 +273,11 @@ ${imageSelectors} {
             // Skip wc-endpoint wrapper links (playlist panel)
             if (link.id === 'wc-endpoint') return;
 
-            // Check if this is a thumbnail link (contains image or has specific class/id)
-            // We do NOT want to blackout text links like #video-title
+            // Only thumbnail links, not text links like #video-title
             const isThumbnail = link.id === 'thumbnail' ||
                 link.classList.contains('ytd-thumbnail') ||
                 link.querySelector('img') !== null ||
                 link.querySelector('.yt-core-image') !== null;
-
             if (!isThumbnail) return;
 
             let videoId = null;
@@ -248,55 +293,29 @@ ${imageSelectors} {
             const titleEl = container ? container.querySelector('#video-title') : null;
             const titleText = titleEl ? titleEl.textContent.trim() : '';
 
+            const listMatch = href.match(/[?&]list=([^&]+)/);
             const shouldBlock = (videoId && blockedVideoIds.has(videoId)) ||
                                 (container && isBlockedChannel(container)) ||
-                                isPLHighlight(titleText);
+                                isPLHighlight(titleText) ||
+                                (listMatch && listMatch[1] === PLAYLIST_ID);
+            if (!shouldBlock) return;
 
-            if (shouldBlock) {
-                // Blackout the thumbnail container
-                link.style.filter = 'brightness(0)';
-                link.style.backgroundColor = 'black';
-                // Hide any overlay within the thumbnail container
-                const overlayElements = link.querySelectorAll('.ytThumbnailHoverOverlayViewModelScrim, .ytThumbnailHoverOverlayScrim, .ytThumbnailHoverOverlayViewModelScrim, .ytThumbnailHoverViewModelScrim');
-                overlayElements.forEach(o => o.style.display = 'none');
-                link.dataset.blackoutProcessed = 'true';
-                console.log(`[Blackout] Blacked out video: ${videoId || 'unknown'}`);
+            blackout(link);
+            link.querySelectorAll('.ytThumbnailHoverOverlayViewModelScrim, .ytThumbnailHoverOverlayScrim, .ytThumbnailHoverViewModelScrim')
+                .forEach(o => o.style.display = 'none');
+            link.dataset.blackoutProcessed = 'true';
+            console.log(`[Blackout] Blacked out video: ${videoId || 'playlist'}`);
 
-                // Title rewriting for standard renderers
-                if (titleEl && !titleEl.dataset.titleProcessed) {
-                    const newTitle = getRewrittenTitle(titleEl.textContent.trim());
-                    if (newTitle) {
-                        titleEl.textContent = newTitle;
-                        titleEl.title = newTitle;
-                        titleEl.dataset.titleProcessed = 'true';
-                    }
-                }
-                return;
-            }
-
-            // Playlist thumbnail handling
-            const listMatch = href.match(/[?&]list=([^&]+)/);
-            if (listMatch && listMatch[1] === PLAYLIST_ID) {
-                if (isThumbnail) {
-                    link.style.filter = 'brightness(0)';
-                    link.style.backgroundColor = 'black';
-                    const overlayElementsPl = link.querySelectorAll('.ytThumbnailHoverOverlayViewModelScrim, .ytThumbnailHoverViewModelScrim');
-                    overlayElementsPl.forEach(o => o.style.display = 'none');
-                    link.dataset.blackoutProcessed = 'true';
-                }
-            }
+            if (despoil(titleEl)) titleEl.title = titleEl.textContent;
         });
 
         // -------------------------------------------------------------
         // 2️⃣  Suggested Videos (yt-lockup-view-model)
         // -------------------------------------------------------------
-        const lockups = document.querySelectorAll('yt-lockup-view-model');
-        lockups.forEach(lockup => {
+        document.querySelectorAll('yt-lockup-view-model').forEach(lockup => {
             const link = lockup.querySelector('a[href*="/watch?v="]');
             if (!link) return;
-
-            const href = link.getAttribute('href');
-            const vMatch = href.match(/[?&]v=([^&]+)/);
+            const vMatch = link.getAttribute('href').match(/[?&]v=([^&]+)/);
             if (!vMatch) return;
 
             const videoId = vMatch[1];
@@ -307,320 +326,163 @@ ${imageSelectors} {
             const shouldBlock = blockedVideoIds.has(videoId) ||
                                 isBlockedChannel(lockup) ||
                                 isPLHighlight(titleText);
+            if (!shouldBlock) return;
 
-            if (shouldBlock) {
-                // Blackout thumbnail (only once)
-                if (!lockup.dataset.blackoutProcessed) {
-                    const thumb = lockup.querySelector('yt-thumbnail-view-model img, .yt-lockup-view-model__content-image');
-                    if (thumb) {
-                        thumb.style.filter = 'brightness(0)';
-                        thumb.style.backgroundColor = 'black';
-                    }
-                    lockup.dataset.blackoutProcessed = 'true';
-                    console.log(`[Blackout] Processed suggested video: ${videoId}`);
-                }
-
-                // Always rewrite title — YouTube may re-render it after first pass
-                if (titleEl && !titleEl.dataset.titleProcessed) {
-                    const newTitle = getRewrittenTitle(titleEl.textContent.trim());
-                    if (newTitle) {
-                        titleEl.textContent = newTitle;
-                        titleEl.dataset.titleProcessed = 'true';
-                    }
-                }
+            if (!lockup.dataset.blackoutProcessed) {
+                blackout(lockup.querySelector('yt-thumbnail-view-model img, .yt-lockup-view-model__content-image'));
+                lockup.dataset.blackoutProcessed = 'true';
+                console.log(`[Blackout] Processed suggested video: ${videoId}`);
             }
+            // Every pass — YouTube may re-render the title after the first.
+            despoil(titleEl);
         });
 
         // -------------------------------------------------------------
         // 3️⃣  Playlist Header
         // -------------------------------------------------------------
-        const headerThumbImgs = document.querySelectorAll(
-            'ytd-playlist-header-renderer ytd-thumbnail img,' +
-            'ytd-playlist-header-renderer yt-img-shadow img,' +
-            'ytd-playlist-header-renderer img,' +
-            'ytd-hero-playlist-thumbnail-renderer img,' +
-            'yt-content-preview-image-view-model img,' +
-            'yt-page-header-renderer cinematic-container-view-model img'
-        );
         const headerContainers = [
             document.querySelector('ytd-playlist-header-renderer'),
             document.querySelector('yt-page-header-renderer'),
         ].filter(Boolean);
         const shouldBlockHeader = window.location.href.includes(PLAYLIST_ID) ||
-                                   headerContainers.some(isBlockedChannel);
-        headerThumbImgs.forEach(img => {
-            if (shouldBlockHeader) {
-                img.style.filter = 'brightness(0)';
-                img.style.backgroundColor = 'black';
-            }
-        });
+                                  headerContainers.some(isBlockedChannel);
+        if (shouldBlockHeader) {
+            document.querySelectorAll(
+                'ytd-playlist-header-renderer img,' +
+                'ytd-hero-playlist-thumbnail-renderer img,' +
+                'yt-content-preview-image-view-model img,' +
+                'yt-page-header-renderer cinematic-container-view-model img'
+            ).forEach(blackout);
+        }
 
         // -------------------------------------------------------------
         // 4️⃣  YouTube End Screen Cards (Info Cards/Playlist Cards)
         // -------------------------------------------------------------
-        const endScreenCards = document.querySelectorAll('.ytp-ce-playlist, .ytp-ce-video');
-        endScreenCards.forEach(card => {
+        document.querySelectorAll('.ytp-ce-playlist, .ytp-ce-video').forEach(card => {
             if (card.dataset.blackoutProcessed) return;
-
             const link = card.querySelector('a');
             if (!link) return;
-
-            const href = link.getAttribute('href');
-            let shouldBlackout = false;
-
-            if (href && href.includes(PLAYLIST_ID)) {
-                shouldBlackout = true;
-            }
-
-            if (!shouldBlackout && href) {
-                const vMatch = href.match(/[?&]v=([^&]+)/);
-                if (vMatch && blockedVideoIds.has(vMatch[1])) {
-                    shouldBlackout = true;
-                }
-            }
-
-            if (!shouldBlackout) {
-                const titleEl = card.querySelector('.ytp-ce-video-title, .ytp-ce-playlist-title');
-                if (titleEl && isPLHighlight(titleEl.textContent.trim())) {
-                    shouldBlackout = true;
-                }
-            }
+            const href = link.getAttribute('href') || '';
+            const vMatch = href.match(/[?&]v=([^&]+)/);
+            const titleEl = card.querySelector('.ytp-ce-video-title, .ytp-ce-playlist-title');
 
             // Playlist teaser cards (.ytp-ce-playlist) show the playlist name,
-            // not a per-video title, so they never match isPLHighlight above —
+            // not a per-video title, so they never match isPLHighlight —
             // fall back to: is the video currently playing itself blocked?
             // These cards only ever surface "more from this playlist", so
             // that's a safe signal even without a channel link inside the card.
-            if (!shouldBlackout) {
-                const currentVideoIdMatch = window.location.href.match(/[?&]v=([^&]+)/);
-                const watchMetadata = document.querySelector('ytd-watch-metadata');
-                if ((currentVideoIdMatch && blockedVideoIds.has(currentVideoIdMatch[1])) ||
-                    (watchMetadata && isBlockedChannel(watchMetadata))) {
-                    shouldBlackout = true;
-                }
-            }
+            const shouldBlackout = href.includes(PLAYLIST_ID) ||
+                                   (vMatch && blockedVideoIds.has(vMatch[1])) ||
+                                   (titleEl && isPLHighlight(titleEl.textContent.trim())) ||
+                                   onBlockedWatchPage;
+            if (!shouldBlackout) return;
 
-            if (shouldBlackout) {
-                const coveringImage = card.querySelector('.ytp-ce-covering-image');
-                if (coveringImage) {
-                    coveringImage.style.filter = 'brightness(0)';
-                    coveringImage.style.backgroundColor = 'black';
-                }
-                card.dataset.blackoutProcessed = 'true';
-                console.log('[Blackout] Blacked out end screen card');
-            }
+            blackout(card.querySelector('.ytp-ce-covering-image'));
+            card.dataset.blackoutProcessed = 'true';
+            console.log('[Blackout] Blacked out end screen card');
         });
 
         // -------------------------------------------------------------
         // 5️⃣  Video Wall Suggestions (Suggested Videos Overlay)
         // -------------------------------------------------------------
-        const videowallStills = document.querySelectorAll('.ytp-videowall-still, .ytp-modern-videowall-still');
-        videowallStills.forEach(still => {
+        document.querySelectorAll('.ytp-videowall-still, .ytp-modern-videowall-still').forEach(still => {
             if (still.dataset.blackoutProcessed) return;
-
-            const href = still.getAttribute('href');
-            if (!href) return;
-
-            const vMatch = href.match(/[?&]v=([^&]+)/);
+            const vMatch = (still.getAttribute('href') || '').match(/[?&]v=([^&]+)/);
             if (!vMatch) return;
-            const videoId = vMatch[1];
 
             const titleEl = still.querySelector('.ytp-videowall-still-info-title, .ytp-modern-videowall-still-info-title');
             const titleText = titleEl ? titleEl.textContent.trim() : '';
 
-            const shouldBlock = blockedVideoIds.has(videoId) ||
+            const shouldBlock = blockedVideoIds.has(vMatch[1]) ||
                                 isBlockedChannel(still) ||
                                 isPLHighlight(titleText);
+            if (!shouldBlock) return;
 
-            if (shouldBlock) {
-                const image = still.querySelector('img, .ytp-videowall-still-image, .ytp-modern-videowall-still-image');
-                if (image) {
-                    image.style.filter = 'brightness(0)';
-                    image.style.backgroundColor = 'black';
-                }
-
-                if (titleEl) {
-                    const newTitle = getRewrittenTitle(titleEl.textContent.trim());
-                    if (newTitle) {
-                        titleEl.textContent = newTitle;
-                    }
-                }
-
-                still.dataset.blackoutProcessed = 'true';
-                console.log('[Blackout] Blacked out video wall suggestion');
-            }
+            blackout(still.querySelector('img, .ytp-videowall-still-image, .ytp-modern-videowall-still-image'));
+            despoil(titleEl);
+            still.dataset.blackoutProcessed = 'true';
+            console.log('[Blackout] Blacked out video wall suggestion');
         });
 
         // -------------------------------------------------------------
         // 6️⃣  Search Knowledge Panel (Universal Watch Card)
         // -------------------------------------------------------------
-        const watchCards = document.querySelectorAll('ytd-universal-watch-card-renderer');
-        watchCards.forEach(card => {
+        document.querySelectorAll('ytd-universal-watch-card-renderer').forEach(card => {
             if (card.dataset.blackoutProcessed) return;
 
-            const cardLinks = card.querySelectorAll('a[href*="watch"]');
-            let hasBlockedVideo = false;
-            for (const link of cardLinks) {
-                const href = link.getAttribute('href') || '';
-                const vMatch = href.match(/[?&]v=([^&]+)/);
-                if (vMatch && blockedVideoIds.has(vMatch[1])) {
-                    hasBlockedVideo = true;
-                    break;
-                }
-            }
-
+            const hasBlockedVideo = [...card.querySelectorAll('a[href*="watch"]')].some(link => {
+                const vMatch = (link.getAttribute('href') || '').match(/[?&]v=([^&]+)/);
+                return vMatch && blockedVideoIds.has(vMatch[1]);
+            });
             const heroTitleEl = card.querySelector('ytd-watch-card-hero-video-renderer yt-formatted-string');
             const heroTitleText = heroTitleEl ? heroTitleEl.textContent.trim() : '';
 
             if (!hasBlockedVideo && !isBlockedChannel(card) && !isPLHighlight(heroTitleText)) return;
 
-            const heroImg = card.querySelector('ytd-watch-card-hero-video-renderer img, ytd-single-hero-image-renderer img');
-            if (heroImg) {
-                heroImg.style.filter = 'brightness(0)';
-                heroImg.style.backgroundColor = 'black';
-            }
-
-            if (heroTitleEl) {
-                const newTitle = getRewrittenTitle(heroTitleEl.textContent.trim());
-                if (newTitle) {
-                    heroTitleEl.textContent = newTitle;
-                    console.log(`[Blackout] Rewrote hero title: "${newTitle}"`);
-                }
-            }
-
+            blackout(card.querySelector('ytd-watch-card-hero-video-renderer img, ytd-single-hero-image-renderer img'));
+            despoil(heroTitleEl);
             card.querySelectorAll('ytd-watch-card-compact-video-renderer').forEach(v => {
-                const thumb = v.querySelector('a#thumbnail');
-                if (thumb) {
-                    thumb.style.filter = 'brightness(0)';
-                    thumb.style.backgroundColor = 'black';
-                }
-                const titleEl = v.querySelector('yt-formatted-string.title');
-                if (titleEl) {
-                    const newTitle = getRewrittenTitle(titleEl.textContent.trim());
-                    if (newTitle) {
-                        titleEl.textContent = newTitle;
-                    }
-                }
+                blackout(v.querySelector('a#thumbnail'));
+                despoil(v.querySelector('yt-formatted-string.title'));
             });
-
             card.dataset.blackoutProcessed = 'true';
         });
 
         // -------------------------------------------------------------
         // 7️⃣  Playlist Panel Videos (Right Side Panel)
         // -------------------------------------------------------------
-        const playlistPanelVideos = document.querySelectorAll('ytd-playlist-panel-video-renderer');
-        playlistPanelVideos.forEach(video => {
+        document.querySelectorAll('ytd-playlist-panel-video-renderer').forEach(video => {
             const wcEndpoint = video.querySelector('a#wc-endpoint');
-            if (!wcEndpoint) return;
-
-            const href = wcEndpoint.getAttribute('href');
+            const href = wcEndpoint && wcEndpoint.getAttribute('href');
             if (!href) return;
-
             const vMatch = href.match(/[?&]v=([^&]+)/);
-            const videoId = vMatch ? vMatch[1] : null;
 
             const titleEl = video.querySelector('#video-title');
             const titleText = titleEl ? titleEl.textContent.trim() : '';
 
-            const shouldBlock = blockedVideoIds.has(videoId) ||
+            const shouldBlock = (vMatch && blockedVideoIds.has(vMatch[1])) ||
                                 isBlockedChannel(video) ||
                                 isPLHighlight(titleText);
+            if (!shouldBlock) return;
 
-            if (shouldBlock) {
-                const thumbnail = video.querySelector('a#thumbnail');
-                if (thumbnail && !thumbnail.dataset.blackoutProcessed) {
-                    thumbnail.style.filter = 'brightness(0)';
-                    thumbnail.style.backgroundColor = 'black';
-                    thumbnail.dataset.blackoutProcessed = 'true';
-                }
-
-                if (titleEl && !titleEl.dataset.titleProcessed) {
-                    const newTitle = getRewrittenTitle(titleEl.textContent.trim());
-                    if (newTitle) {
-                        titleEl.textContent = newTitle;
-                        if (titleEl.hasAttribute('title')) {
-                            titleEl.setAttribute('title', newTitle);
-                        }
-                        if (titleEl.hasAttribute('aria-label')) {
-                            const ariaLabel = titleEl.getAttribute('aria-label');
-                            const newAriaLabel = getRewrittenTitle(ariaLabel);
-                            if (newAriaLabel) {
-                                titleEl.setAttribute('aria-label', newAriaLabel);
-                            }
-                        }
-                        titleEl.dataset.titleProcessed = 'true';
-                        console.log(`[Blackout] Rewrote playlist panel title: "${newTitle}"`);
-                    }
-                }
+            blackout(video.querySelector('a#thumbnail'));
+            if (despoil(titleEl) && titleEl.hasAttribute('title')) {
+                titleEl.setAttribute('title', titleEl.textContent);
             }
+            // title/aria-label attributes are also covered by section 🔟,
+            // but only when they say "Premier League".
+            despoil(titleEl, 'aria-label');
         });
 
         // -------------------------------------------------------------
-        // 8️⃣  Watch Page Title & Tab Title
+        // 8️⃣  Watch Page: H1, in-player titles, tab title
         // -------------------------------------------------------------
-        const currentVideoIdMatch = window.location.href.match(/[?&]v=([^&]+)/);
-        const watchMetadata = document.querySelector('ytd-watch-metadata');
-        const watchTitleEl = document.querySelector('ytd-watch-metadata #title h1 yt-formatted-string, ytd-watch-metadata #title h1');
-        const watchTitleText = watchTitleEl ? watchTitleEl.textContent.trim() : '';
+        if (onBlockedWatchPage) {
+            const watchTitleEl = document.querySelector('ytd-watch-metadata #title h1');
+            if (despoil(watchTitleEl)) watchTitleEl.title = watchTitleEl.textContent;
 
-        const isBlockedWatchPage = (currentVideoIdMatch && blockedVideoIds.has(currentVideoIdMatch[1])) ||
-                                    (watchMetadata && isBlockedChannel(watchMetadata)) ||
-                                    isPLHighlight(watchTitleText);
-
-        if (isBlockedWatchPage) {
-            if (watchTitleEl && !watchTitleEl.dataset.titleProcessed) {
-                const newTitle = getRewrittenTitle(watchTitleEl.textContent.trim());
-                if (newTitle) {
-                    watchTitleEl.textContent = newTitle;
-                    watchTitleEl.title = newTitle;
-                    watchTitleEl.dataset.titleProcessed = 'true';
-                    console.log(`[Blackout] Updated watch page title: "${newTitle}"`);
-                }
-            }
-
-            // In-player title overlays (classic title bar + fullscreen
-            // overlay). No processed flag: YouTube re-renders these, and
-            // getRewrittenTitle returns null once the score is gone.
+            // Classic player title bar + fullscreen overlay title
             document.querySelectorAll(
                 '.ytp-title-text a.ytp-title-link, .ytPlayerOverlayVideoDetailsRendererTitle span'
-            ).forEach(el => {
-                const newTitle = getRewrittenTitle(el.textContent.trim());
-                if (newTitle) {
-                    el.textContent = newTitle;
-                    console.log(`[Blackout] Rewrote player overlay title: "${newTitle}"`);
-                }
-            });
-
-            handleTabTitle();
+            ).forEach(el => despoil(el));
         }
+        handleTabTitle(onBlockedWatchPage);
 
         // -------------------------------------------------------------
         // 9️⃣  Info Card Teaser (label that slides into the player)
         // -------------------------------------------------------------
         // Advertises another video by its full title, score included.
-        // No processed flag: YouTube reuses the element for each card.
         document.querySelectorAll('.ytp-cards-teaser-label').forEach(el => {
-            const text = el.textContent.trim();
-            if (!isBlockedWatchPage && !isPLHighlight(text)) return;
-            const newTitle = getRewrittenTitle(text);
-            if (newTitle) {
-                el.textContent = newTitle;
-                console.log(`[Blackout] Rewrote card teaser: "${newTitle}"`);
-            }
+            if (onBlockedWatchPage || isPLHighlight(el.textContent.trim())) despoil(el);
         });
 
         // -------------------------------------------------------------
         // 🔟  Attributes (hover tooltips, aria-labels, <link title>)
         // -------------------------------------------------------------
-        // The attribute filter keeps this cheap on every mutation, and a
-        // rewritten value no longer matches isPLHighlight, so it's idempotent.
+        // The attribute filter keeps this cheap on every pass.
         ['title', 'aria-label'].forEach(attr => {
             document.querySelectorAll(`[${attr}*="premier league" i]`).forEach(el => {
-                const value = el.getAttribute(attr);
-                if (!isPLHighlight(value)) return;
-                const newValue = getRewrittenTitle(value);
-                if (newValue) el.setAttribute(attr, newValue);
+                if (isPLHighlight(el.getAttribute(attr))) despoil(el, attr);
             });
         });
     }
@@ -628,18 +490,11 @@ ${imageSelectors} {
     // ---------------------------------------------------------------------
     // Handle Browser Tab Title (Persistent Enforcement)
     // ---------------------------------------------------------------------
+    // Own observer on <title>, not batched with the page observer: the tab
+    // strip stays visible even while the page is hidden.
     let titleObserver = null;
-    function handleTabTitle() {
-        const currentVideoIdMatch = window.location.href.match(/[?&]v=([^&]+)/);
-        const watchMetadata = document.querySelector('ytd-watch-metadata');
-        const watchTitleEl = document.querySelector('ytd-watch-metadata #title h1 yt-formatted-string, ytd-watch-metadata #title h1');
-        const watchTitleText = watchTitleEl ? watchTitleEl.textContent.trim() : '';
-
-        const isBlockedWatchPage = (currentVideoIdMatch && blockedVideoIds.has(currentVideoIdMatch[1])) ||
-                                    (watchMetadata && isBlockedChannel(watchMetadata)) ||
-                                    isPLHighlight(watchTitleText);
-
-        if (!isBlockedWatchPage) {
+    function handleTabTitle(onBlockedWatchPage) {
+        if (!onBlockedWatchPage) {
             if (titleObserver) {
                 titleObserver.disconnect();
                 titleObserver = null;
@@ -648,13 +503,11 @@ ${imageSelectors} {
         }
 
         const updateTitle = () => {
-            const currentTitle = document.title;
-            if (currentTitle.match(/\|\s*.*?\s+\d+-\d+\s+.*?\s+\|/)) {
-                const newTitle = getRewrittenTitle(currentTitle);
-                if (newTitle && !currentTitle.startsWith(newTitle)) {
-                    document.title = `${newTitle} - YouTube`;
-                    console.log(`[Blackout] Enforced tab title: "${newTitle} - YouTube"`);
-                }
+            const base = document.title.replace(/ - YouTube$/, '');
+            const newTitle = getRewrittenTitle(base);
+            if (newTitle) {
+                document.title = `${newTitle} - YouTube`;
+                console.log(`[Blackout] Enforced tab title: "${newTitle} - YouTube"`);
             }
         };
 
@@ -663,17 +516,24 @@ ${imageSelectors} {
         if (!titleObserver) {
             const titleElement = document.querySelector('title');
             if (titleElement) {
-                titleObserver = new MutationObserver(() => {
-                    updateTitle();
-                });
+                titleObserver = new MutationObserver(updateTitle);
                 titleObserver.observe(titleElement, { childList: true, subtree: true, characterData: true });
             }
         }
     }
 
     // Observe DOM changes to handle infinite scroll and SPA navigation.
+    // YouTube fires thousands of mutations per second while loading; batch
+    // them into at most one pass per frame. The pass still runs before the
+    // frame is painted, so nothing flashes.
+    let passScheduled = false;
     const observer = new MutationObserver(() => {
-        processThumbnails();
+        if (passScheduled) return;
+        passScheduled = true;
+        requestAnimationFrame(() => {
+            passScheduled = false;
+            processThumbnails();
+        });
     });
     observer.observe(document.body, { childList: true, subtree: true });
 

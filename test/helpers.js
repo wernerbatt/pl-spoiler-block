@@ -11,7 +11,7 @@ function fixture(name) {
 }
 
 // Let MutationObserver callbacks, the stubbed fetch and short timers run.
-const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+const settle = () => new Promise(resolve => setTimeout(resolve, 50));
 
 /**
  * @param {object} opts
