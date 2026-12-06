@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Playlist Blackout
 // @namespace    http://tampermonkey.net/
-// @version      1.23
+// @version      1.24
 // @description  Blacks out thumbnails of videos from a specific playlist everywhere on YouTube and hides spoiler information.
 // @author       Antigravity
 // @match        https://www.youtube.com/*
@@ -594,6 +594,21 @@ ${imageSelectors} {
 
             handleTabTitle();
         }
+
+        // -------------------------------------------------------------
+        // 9️⃣  Info Card Teaser (label that slides into the player)
+        // -------------------------------------------------------------
+        // Advertises another video by its full title, score included.
+        // No processed flag: YouTube reuses the element for each card.
+        document.querySelectorAll('.ytp-cards-teaser-label').forEach(el => {
+            const text = el.textContent.trim();
+            if (!isBlockedWatchPage && !isPLHighlight(text)) return;
+            const newTitle = getRewrittenTitle(text);
+            if (newTitle) {
+                el.textContent = newTitle;
+                console.log(`[Blackout] Rewrote card teaser: "${newTitle}"`);
+            }
+        });
     }
 
     // ---------------------------------------------------------------------
