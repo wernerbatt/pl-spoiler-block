@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Playlist Blackout
 // @namespace    http://tampermonkey.net/
-// @version      1.26
+// @version      1.27
 // @description  Blacks out thumbnails of videos from a specific playlist everywhere on YouTube and hides spoiler information.
 // @author       Antigravity
 // @match        https://www.youtube.com/*
@@ -28,6 +28,17 @@
     // ---------------------------------------------------------------------
     const blackoutStyle = document.createElement('style');
     document.head.appendChild(blackoutStyle);
+
+    // Static rules. The player's hover card for Next / Previous shows the
+    // target video's thumbnail; black it out while a flagged button is
+    // hovered or focused (the flag is set by processThumbnails).
+    const staticStyle = document.createElement('style');
+    staticStyle.textContent = `
+.html5-video-player:has(.blackout-preview:hover, .blackout-preview:focus-visible) .ytp-tooltip .ytp-tooltip-bg {
+    filter: brightness(0) !important;
+    background-color: black !important;
+}`;
+    document.head.appendChild(staticStyle);
 
     // Cache video IDs in localStorage so CSS can be injected immediately
     // on the next page load without waiting for the playlist fetch.
@@ -220,13 +231,27 @@ ${imageSelectors} {
     // "Team A vs Team B". Safe to repeat: a rewritten title has no score, so
     // getRewrittenTitle returns null and nothing changes. That matters
     // because YouTube re-renders many of these elements.
+    //
+    // Text is changed in place in the element's own text node where there is
+    // exactly one. Setting textContent would replace YouTube's child elements
+    // (e.g. the H1's <yt-formatted-string>); YouTube keeps writing to the
+    // detached child and the title stays stuck on an old video.
     function despoil(el, attr) {
         if (!el) return null;
         const current = attr ? el.getAttribute(attr) : el.textContent.trim();
         if (!current) return null;
         const newTitle = getRewrittenTitle(current);
         if (!newTitle) return null;
-        if (attr) el.setAttribute(attr, newTitle);
+        if (attr) {
+            el.setAttribute(attr, newTitle);
+            return newTitle;
+        }
+        const textNodes = [];
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+            if (walker.currentNode.data.trim()) textNodes.push(walker.currentNode);
+        }
+        if (textNodes.length === 1) textNodes[0].data = newTitle;
         else el.textContent = newTitle;
         return newTitle;
     }
@@ -385,8 +410,9 @@ ${imageSelectors} {
         // -------------------------------------------------------------
         // 5️⃣  Video Wall Suggestions (Suggested Videos Overlay)
         // -------------------------------------------------------------
+        // No processed-flag skip: YouTube fills in and reuses these tiles,
+        // and despoil/blackout are cheap and safe to repeat.
         document.querySelectorAll('.ytp-videowall-still, .ytp-modern-videowall-still').forEach(still => {
-            if (still.dataset.blackoutProcessed) return;
             const vMatch = (still.getAttribute('href') || '').match(/[?&]v=([^&]+)/);
             if (!vMatch) return;
 
@@ -400,8 +426,6 @@ ${imageSelectors} {
 
             blackout(still.querySelector('img, .ytp-videowall-still-image, .ytp-modern-videowall-still-image'));
             despoil(titleEl);
-            still.dataset.blackoutProcessed = 'true';
-            console.log('[Blackout] Blacked out video wall suggestion');
         });
 
         // -------------------------------------------------------------
@@ -461,11 +485,19 @@ ${imageSelectors} {
             const watchTitleEl = document.querySelector('ytd-watch-metadata #title h1');
             if (despoil(watchTitleEl)) watchTitleEl.title = watchTitleEl.textContent;
 
-            // Classic player title bar + fullscreen overlay title
+            // Classic player title bar, fullscreen overlay title, and the
+            // title repeated at the top of the expanded description
             document.querySelectorAll(
-                '.ytp-title-text a.ytp-title-link, .ytPlayerOverlayVideoDetailsRendererTitle span'
+                '.ytp-title-text a.ytp-title-link,' +
+                '.ytPlayerOverlayVideoDetailsRendererTitle span,' +
+                '.ytVideoTitleHeaderViewModelTitle span'
             ).forEach(el => despoil(el));
         }
+
+        // Playlist panel "Next: <title>" bar under the player
+        document.querySelectorAll('#next-video-title').forEach(el => {
+            if (isPLHighlight(el.textContent)) despoil(el.querySelector('yt-formatted-string') || el);
+        });
         handleTabTitle(onBlockedWatchPage);
 
         // -------------------------------------------------------------
@@ -474,6 +506,36 @@ ${imageSelectors} {
         // Advertises another video by its full title, score included.
         document.querySelectorAll('.ytp-cards-teaser-label').forEach(el => {
             if (onBlockedWatchPage || isPLHighlight(el.textContent.trim())) despoil(el);
+        });
+
+        // -------------------------------------------------------------
+        // 9️⃣½ Next / Previous buttons (playlist hover preview)
+        // -------------------------------------------------------------
+        // The hover card is built from the button's data-preview (thumbnail
+        // URL) and data-tooltip-text (full title). Strip both at the source,
+        // and flag the button so the static CSS rule blacks out the card's
+        // image while it is hovered or focused, however YouTube builds it.
+        document.querySelectorAll('.ytp-next-button, .ytp-prev-button').forEach(btn => {
+            const text = btn.getAttribute('data-tooltip-text') || '';
+            const preview = btn.getAttribute('data-preview');
+            const previewMatch = (preview || '').match(/\/vi\/([^/]+)\//);
+            const blocked = isPLHighlight(text) ||
+                            (previewMatch && blockedVideoIds.has(previewMatch[1]));
+            if (blocked) {
+                btn.classList.add('blackout-preview');
+                despoil(btn, 'data-tooltip-text');
+                if (preview !== null) btn.removeAttribute('data-preview');
+            } else if (preview) {
+                // A fresh preview for a video we don't block.
+                btn.classList.remove('blackout-preview');
+            }
+        });
+        // In case the card was already built before the pass ran.
+        document.querySelectorAll('.ytp-tooltip-text').forEach(el => {
+            if (!isPLHighlight(el.textContent.trim())) return;
+            despoil(el);
+            const tooltip = el.closest('.ytp-tooltip');
+            if (tooltip) blackout(tooltip.querySelector('.ytp-tooltip-bg'));
         });
 
         // -------------------------------------------------------------
@@ -535,7 +597,16 @@ ${imageSelectors} {
             processThumbnails();
         });
     });
-    observer.observe(document.body, { childList: true, subtree: true });
+    // Also watch text edited in place (despoil does that, and so may
+    // YouTube) and the two attributes YouTube rewrites on the Next button
+    // when the playlist moves on (no child nodes change then).
+    observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ['data-preview', 'data-tooltip-text'],
+    });
 
     // Load cached IDs immediately so CSS fires before the playlist fetch completes.
     loadFromCache();

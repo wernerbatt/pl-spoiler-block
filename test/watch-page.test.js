@@ -23,6 +23,65 @@ test('watch page H1 is rewritten', () => {
     assert.equal(doc.querySelector('ytd-watch-metadata #title h1').textContent.trim(), 'Brentford vs Man City');
 });
 
+test('watch page H1 keeps YouTube\'s own child element', () => {
+    // Replacing it detaches the node YouTube writes to, so the H1 would
+    // stay stuck on this title after navigating to another video.
+    const inner = doc.querySelector('ytd-watch-metadata #title h1 yt-formatted-string');
+    assert.ok(inner, 'yt-formatted-string was removed from the H1');
+    assert.equal(inner.textContent, 'Brentford vs Man City');
+});
+
+test('H1 follows YouTube to the next video', async () => {
+    const inner = doc.querySelector('ytd-watch-metadata #title h1 yt-formatted-string');
+    inner.textContent = 'Seagulls go four PL games without goal! | Nottingham Forest 0-0 Brighton | Premier League Highlights';
+    await settle();
+    assert.equal(doc.querySelector('ytd-watch-metadata #title h1').textContent.trim(), 'Nottingham Forest vs Brighton');
+    // Put it back for the other tests.
+    inner.textContent = 'Brentford vs Man City';
+    await settle();
+});
+
+test('Next button: hover preview stripped and button flagged', () => {
+    const next = doc.querySelector('.ytp-next-button');
+    assert.equal(next.hasAttribute('data-preview'), false);
+    assert.equal(next.getAttribute('data-tooltip-text'), 'Nottingham Forest vs Brighton');
+    assert.ok(next.classList.contains('blackout-preview'));
+});
+
+test('Previous button for an unrelated video is left alone', () => {
+    const prev = doc.querySelector('.ytp-prev-button');
+    assert.ok(prev.hasAttribute('data-preview'));
+    assert.equal(prev.getAttribute('data-tooltip-text'), 'Top 10 goals of 2-0 wins');
+    assert.ok(!prev.classList.contains('blackout-preview'));
+});
+
+test('Next button is stripped again when the playlist moves on', async () => {
+    const next = doc.querySelector('.ytp-next-button');
+    next.setAttribute('data-preview', 'https://i1.ytimg.com/vi/nx5jTxjOFgQ/mqdefault.jpg');
+    next.setAttribute('data-tooltip-text', 'Calvert-Lewin scores dramatic added-time winner! | Leeds 2-1 Ipswich | Premier League Highlights');
+    await settle();
+    assert.equal(next.hasAttribute('data-preview'), false);
+    assert.equal(next.getAttribute('data-tooltip-text'), 'Leeds vs Ipswich');
+});
+
+test('hover card image is blacked out by CSS while a flagged button is hovered', () => {
+    const css = [...doc.querySelectorAll('style')].map(s => s.textContent).join('\n');
+    assert.match(css, /:has\(\.blackout-preview:hover[^)]*\) \.ytp-tooltip \.ytp-tooltip-bg/);
+});
+
+test('playlist panel "Next:" bar is rewritten', () => {
+    const bar = doc.querySelector('#next-video-title');
+    assert.equal(bar.querySelector('yt-formatted-string').textContent, 'Nottingham Forest vs Brighton');
+    assert.equal(bar.querySelector('span').textContent, 'Next:');
+});
+
+test('videowall title filled in after the first pass is still rewritten', async () => {
+    const title = doc.querySelector('.ytp-modern-videowall-still-info-title');
+    title.textContent = 'Calvert-Lewin scores dramatic added-time winner! | Leeds 2-1 Ipswich | Premier League Highlights';
+    await settle();
+    assert.equal(title.textContent, 'Leeds vs Ipswich');
+});
+
 test('tab title is rewritten', () => {
     assert.equal(doc.title, 'Brentford vs Man City - YouTube');
 });
