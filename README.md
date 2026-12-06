@@ -103,6 +103,15 @@ The script splits titles by the `|` character and looks for segments matching th
 
 ## Development
 
+### Automated Tests
+
+```
+npm install
+npm test
+```
+
+`test/fixtures/` holds trimmed YouTube markup captured from live pages; the tests load the script into it with jsdom and check that no score survives. When YouTube changes its layout and a spoiler slips through, capture the new markup as a fixture alongside the fix. GitHub Actions runs the same tests on every push.
+
 ### Local Testing
 
 1. Make changes to the script
