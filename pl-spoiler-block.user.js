@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Playlist Blackout
 // @namespace    http://tampermonkey.net/
-// @version      1.24
+// @version      1.25
 // @description  Blacks out thumbnails of videos from a specific playlist everywhere on YouTube and hides spoiler information.
 // @author       Antigravity
 // @match        https://www.youtube.com/*
@@ -608,6 +608,20 @@ ${imageSelectors} {
                 el.textContent = newTitle;
                 console.log(`[Blackout] Rewrote card teaser: "${newTitle}"`);
             }
+        });
+
+        // -------------------------------------------------------------
+        // 🔟  Attributes (hover tooltips, aria-labels, <link title>)
+        // -------------------------------------------------------------
+        // The attribute filter keeps this cheap on every mutation, and a
+        // rewritten value no longer matches isPLHighlight, so it's idempotent.
+        ['title', 'aria-label'].forEach(attr => {
+            document.querySelectorAll(`[${attr}*="premier league" i]`).forEach(el => {
+                const value = el.getAttribute(attr);
+                if (!isPLHighlight(value)) return;
+                const newValue = getRewrittenTitle(value);
+                if (newValue) el.setAttribute(attr, newValue);
+            });
         });
     }
 
